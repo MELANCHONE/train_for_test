@@ -83,3 +83,17 @@ install(TARGETS train_for_test
 if(QT_VERSION_MAJOR EQUAL 6)
     qt_finalize_executable(train_for_test)
 endif()
+
+option(TRAINER_BUILD_TESTS "Build training summary regression tests" OFF)
+if(TRAINER_BUILD_TESTS)
+    enable_testing()
+    find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Test)
+    add_executable(trainer_review_test
+        tests/review_test.cpp mainwindow.cpp mainwindow.h)
+    target_include_directories(trainer_review_test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}"
+        "${CMAKE_PREFIX_PATH}/include/QtCore/${Qt6Core_VERSION}")
+    target_link_libraries(trainer_review_test PRIVATE
+        Qt${QT_VERSION_MAJOR}::Widgets Qt${QT_VERSION_MAJOR}::Test)
+    add_test(NAME trainer_review COMMAND trainer_review_test -platform offscreen)
+endif()

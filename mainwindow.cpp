@@ -19,6 +19,8 @@
 #include <QSpinBox>
 #include <QStackedWidget>
 #include <QStandardPaths>
+#include <QTextBrowser>
+#include <QScrollBar>
 #include <QXmlStreamReader>
 #include <QtCore/private/qzipreader_p.h>
 #include <algorithm>
@@ -29,6 +31,70 @@ QString clean(QString s) {
 }
 QString key(QString s) {
     return clean(s).remove(' ').remove('\t').toLower();
+}
+
+// 同时保留选项字母和全文，错题复习时无需返回原题查找选项。
+QString answerDescription(const Question &question, const QStringList &answers) {
+    QStringList descriptions;
+    for (const QString &letter : answers) {
+        const int index = letter.size() == 1 ? letter.at(0).unicode() - 'A' : -1;
+        if (index >= 0 && index < question.options.size())
+            descriptions << letter + QStringLiteral(". ") + question.options.at(index);
+        else
+            descriptions << letter;
+    }
+    return descriptions.join(QStringLiteral("；"));
+}
+
+QString wrongQuestionHtml(const Question &question, int number,
+                          const QStringList &selected, const QStringList &expected) {
+    QStringList incorrect;
+    QStringList missing;
+    for (const QString &answer : selected) {
+        if (!expected.contains(answer))
+            incorrect << answer;
+    }
+    for (const QString &answer : expected) {
+        if (!selected.contains(answer))
+            missing << answer;
+    }
+
+    QString html = QStringLiteral("<h3>第 %1 题：%2</h3>")
+                       .arg(number)
+                       .arg(question.text.toHtmlEscaped());
+    html += QStringLiteral("<p><b>你的答案：</b>%1</p>")
+                .arg(answerDescription(question, selected).toHtmlEscaped());
+    if (!incorrect.isEmpty()) {
+        html += QStringLiteral("<p style='color:#b42318'><b>选错的选项：</b>%1</p>")
+                    .arg(answerDescription(question, incorrect).toHtmlEscaped());
+    }
+    if (!missing.isEmpty()) {
+        html += QStringLiteral("<p style='color:#975a16'><b>漏选的选项：</b>%1</p>")
+                    .arg(answerDescription(question, missing).toHtmlEscaped());
+    }
+    html += QStringLiteral("<p style='color:#167a3d'><b>正确答案：</b>%1</p>")
+                .arg(answerDescription(question, expected).toHtmlEscaped());
+    html += QStringLiteral("<p><b>全部选项：</b></p>");
+    for (int i = 0; i < question.options.size(); ++i) {
+        const QString letter(QChar('A' + i));
+        QString status;
+        QString color = QStringLiteral("#20304d");
+        if (expected.contains(letter)) {
+            color = QStringLiteral("#167a3d");
+            status = selected.contains(letter) ? QStringLiteral("（正确，已选）")
+                                               : QStringLiteral("（正确，漏选）");
+        } else if (selected.contains(letter)) {
+            color = QStringLiteral("#b42318");
+            status = QStringLiteral("（选错）");
+        }
+        html += QStringLiteral("<p style='color:%1'>%2. %3 %4</p>")
+                    .arg(color, letter, question.options.at(i).toHtmlEscaped(), status);
+    }
+    if (!question.explanation.trimmed().isEmpty()) {
+        html += QStringLiteral("<p><b>解析：</b>%1</p>")
+                    .arg(question.explanation.toHtmlEscaped().replace('\n', "<br>"));
+    }
+    return html + QStringLiteral("<hr>");
 }
 } // namespace
 
@@ -180,6 +246,28 @@ void MainWindow::buildUi() {
     ql->addWidget(nextButton);
     connect(nextButton, &QPushButton::clicked, this, &MainWindow::nextQuestion);
     pages->addWidget(quizPage);
+
+    // QTextBrowser 自带滚轮、键盘及滚动条浏览；返回按钮位于滚动区外。
+    summaryPage = new QWidget;
+    summaryPage->setObjectName("summaryPage");
+    auto *summaryLayout = new QVBoxLayout(summaryPage);
+    summaryScoreLabel = new QLabel;
+    summaryScoreLabel->setObjectName("progress");
+    summaryLayout->addWidget(summaryScoreLabel);
+    summaryBrowser = new QTextBrowser;
+    summaryBrowser->setObjectName("wrongQuestionReview");
+    summaryBrowser->setOpenLinks(false);
+    summaryBrowser->setOpenExternalLinks(false);
+    summaryBrowser->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    summaryBrowser->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    summaryBrowser->setMinimumHeight(120);
+    summaryBrowser->setAccessibleName(QStringLiteral("训练总结与错题列表"));
+    summaryLayout->addWidget(summaryBrowser, 1);
+    auto *summaryHomeButton = new QPushButton(QStringLiteral("返回首页"));
+    summaryHomeButton->setObjectName("primaryButton");
+    summaryLayout->addWidget(summaryHomeButton);
+    connect(summaryHomeButton, &QPushButton::clicked, this, &MainWindow::goHome);
+    pages->addWidget(summaryPage);
     answerGroup = new QButtonGroup(this);
     // UI 颜色、字体、圆角和间距集中在这里修改。
     // 例如：把 #356ae6 改成 #16a085，即可更换主按钮和选中状态的颜色。
@@ -206,6 +294,8 @@ void MainWindow::buildUi() {
         "QLabel#progress{color:#356ae6;font-size:16px;font-weight:600;} "
         "QLabel#result{font-size:18px;background:#fffaf0;border:1px solid "
         "#f0d9a6;border-radius:10px;padding:14px;color:#3d3426;} "
+        "QTextBrowser#wrongQuestionReview{font-size:18px;background:#ffffff;"
+        "color:#20304d;border:1px solid #d6dce6;border-radius:10px;padding:16px;} "
         "QListWidget{background:#ffffff;color:#20304d;border:1px solid "
         "#dbe2ef;border-radius:6px;padding:6px;} "
         "QListWidget::item:selected{background:#e7efff;color:#1747b3;} "
@@ -505,24 +595,11 @@ void MainWindow::nextQuestion() {
     for (auto *w : answerRadios)
         if (w)
             w->setEnabled(false);
-    const auto formatAnswers = [this](const QStringList &answers) {
-        if (currentType == Judge)
-            return answers.contains(QStringLiteral("A")) ? QStringLiteral("正确（A）")
-                                                         : QStringLiteral("错误（B）");
-        return answers.join(QStringLiteral("、"));
-    };
-    const QString answerText = formatAnswers(exp);
-    const QString selectedText = formatAnswers(got);
-    const QString explanation = questions.at(questionIndex).explanation.trimmed();
+    const Question &question = questions.at(questionIndex);
+    const QString answerText = answerDescription(question, exp);
+    const QString explanation = question.explanation.trimmed();
     if (!correct) {
-        wrongQuestionSummaries << QStringLiteral("第 %1 题：%2\n你的答案：%3\n正确答案：%4%5")
-                                      .arg(currentIndex + 1)
-                                      .arg(questions.at(questionIndex).text)
-                                      .arg(selectedText)
-                                      .arg(answerText)
-                                      .arg(explanation.isEmpty()
-                                               ? QString()
-                                               : QStringLiteral("\n解析：") + explanation);
+        wrongQuestionSummaries << wrongQuestionHtml(question, currentIndex + 1, got, exp);
     }
     const auto markOptions = [&exp](auto &widgets) {
         for (int i = 0; i < widgets.size(); ++i) {
@@ -557,32 +634,34 @@ void MainWindow::nextQuestion() {
 void MainWindow::finishTraining() {
     trainingFinished = true;
     pageTitle->setText(QStringLiteral("训练完成"));
-    questionLabel->setText(QStringLiteral("本次训练已完成"));
-    progressLabel->setText(QStringLiteral("得分：%1 / %2").arg(score).arg(trainingIndices.size()));
     clearQuestionWidgets();
-    if (showAnswerButton)
-        showAnswerButton->setVisible(false);
-    if (hideAnswerButton)
-        hideAnswerButton->setVisible(false);
-    auto *box = quizPage->findChild<QGroupBox *>("answerBox");
-    if (box)
-        box->setVisible(false);
-    resultLabel->setStyleSheet(
-        QStringLiteral("background:#ffffff;color:#20304d;border:1px solid #d6dce6;"));
+    // 清理隐藏训练页的高度约束，保证小窗口中的总结页也能缩放。
+    resultLabel->clear();
+    if (auto *box = quizPage->findChild<QGroupBox *>("answerBox"))
+        box->hide();
+    showAnswerButton->hide();
+    hideAnswerButton->hide();
     QString summary;
     if (currentType == ShortAnswer) {
-        summary =
-            QStringLiteral("本次简答题训练完成，共完成 %1 道题。").arg(trainingIndices.size());
+        summaryScoreLabel->setText(QStringLiteral("已完成 %1 道简答题").arg(trainingIndices.size()));
+        summary = QStringLiteral("<p>本次简答题训练完成，可返回首页开始新的训练。</p>");
     } else if (wrongQuestionSummaries.isEmpty()) {
-        summary = QStringLiteral("本次训练全部答对！");
+        summary = QStringLiteral("<p>本次训练全部答对！</p>");
     } else {
-        summary = QStringLiteral("错题（共 %1 道）：\n\n%2")
+        summary = QStringLiteral("<h2>错题（共 %1 道）</h2><p>可使用鼠标滚轮或右侧滚动条浏览。</p>%2")
                       .arg(wrongQuestionSummaries.size())
-                      .arg(wrongQuestionSummaries.join(QStringLiteral("\n\n")));
+                      .arg(wrongQuestionSummaries.join(QString()));
     }
-    resultLabel->setText(summary);
-    if (nextButton)
-        nextButton->setText(QStringLiteral("返回首页"));
+    if (currentType != ShortAnswer) {
+        summaryScoreLabel->setText(QStringLiteral("得分：%1 / %2    错题：%3 道")
+                                       .arg(score)
+                                       .arg(trainingIndices.size())
+                                       .arg(wrongQuestionSummaries.size()));
+    }
+    summaryBrowser->setHtml(summary);
+    pages->setCurrentWidget(summaryPage);
+    summaryBrowser->verticalScrollBar()->setValue(0);
+    summaryBrowser->setFocus();
 }
 
 void MainWindow::showShortAnswer() {

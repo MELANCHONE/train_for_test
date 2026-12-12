@@ -20,9 +20,11 @@ class QButtonGroup;
 class QCheckBox;
 class QRadioButton;
 class QPushButton;
+class QTextBrowser;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
+    friend class MainWindowTest;
   public:
     explicit MainWindow(QWidget *parent = nullptr);
     ~MainWindow() override = default;
@@ -63,6 +65,9 @@ class MainWindow : public QMainWindow {
     QWidget *managePage = nullptr;
     QWidget *setupPage = nullptr;
     QWidget *quizPage = nullptr;
+    QWidget *summaryPage = nullptr;
+    QLabel *summaryScoreLabel = nullptr;
+    QTextBrowser *summaryBrowser = nullptr;
     QLabel *pageTitle = nullptr;
     QLabel *bankHint = nullptr;
     QLabel *questionLabel = nullptr;
